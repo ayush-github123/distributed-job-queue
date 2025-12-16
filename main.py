@@ -3,7 +3,10 @@ from contextlib import asynccontextmanager
 from core.database import engine, Base
 from utils.logging import get_logger
 from job_queue.job_queue import QueueManager
+from job_queue.execution import ProcessJob
+from job_queue.restore_jobs import restore_jobs
 from api import job
+import asyncio
 
 logger = get_logger(__name__)
 
@@ -21,9 +24,20 @@ async def lifespan(app: FastAPI):
     app.state.queue_manager = queue_manager
     logger.info("Queue manager initiated")
 
-    #restore pending jobs -> later implementation
+    #restore pending jobs
+    await restore_jobs(queue_manager)
 
-    yield
+    processor = ProcessJob(queue_manager)
+    process_task = asyncio.create_task(processor.run())
+
+    try:
+        yield
+    finally:
+        process_task.cancel()
+        try:
+            await process_task
+        except asyncio.CancelledError:
+            pass
 
 
 
