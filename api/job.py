@@ -6,6 +6,7 @@ from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy import select
 from core.database import get_db
 from utils.logging import get_logger
+from job_queue.job_queue import QueueManager
 import traceback
 
 
@@ -16,6 +17,8 @@ logger = get_logger(__name__)
 @router.post("/", response_model=JobResponse, status_code=status.HTTP_201_CREATED)
 async def create_job(job_create: JobCreate, request: Request, db: AsyncSession=Depends(get_db)):
     """Creates new job, stores it in db and enqueues it in the queue"""
+    queue_manager: QueueManager = request.app.state.queue_manager
+
     try:
         job=Job(
             command=job_create.command,
@@ -27,7 +30,18 @@ async def create_job(job_create: JobCreate, request: Request, db: AsyncSession=D
         db.add(job)
         await db.commit()
         await db.refresh(job)
-        #enqueue it
+        
+        await queue_manager.enqueue(
+            {
+                "id": job.id,
+                "priority": job.priority.value,
+                "command": job.command,
+                "max_retries": job.max_retries,
+                "cancellable": job.cancellable,
+                "status": job.status.value,
+            }
+        )
+
 
         logger.info("Job Created Successfully...")
         return job
