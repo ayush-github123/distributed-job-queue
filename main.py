@@ -5,6 +5,7 @@ from utils.logging import get_logger
 from job_queue.job_queue import QueueManager
 from job_queue.execution import ProcessJob
 from job_queue.restore_jobs import restore_jobs
+from node.master import MasterNode
 from api import job
 import asyncio
 
@@ -27,15 +28,20 @@ async def lifespan(app: FastAPI):
     #restore pending jobs
     await restore_jobs(queue_manager)
 
-    processor = ProcessJob(queue_manager)
-    process_task = asyncio.create_task(processor.run())
+    masterNode = MasterNode(queue_manager)              #BUG - running master_node inside lifespan is making it reset at every request
+    master_task = asyncio.create_task(masterNode.start())
+
+    # processor = ProcessJob(queue_manager)
+    # process_task = asyncio.create_task(processor.run())
 
     try:
         yield
     finally:
-        process_task.cancel()
+        # process_task.cancel()
+        master_task.cancel()
         try:
-            await process_task
+            # await process_task
+            await master_task
         except asyncio.CancelledError:
             pass
 
