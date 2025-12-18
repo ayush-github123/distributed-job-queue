@@ -1,6 +1,6 @@
 from pydantic import BaseModel
 from typing import Any
-from types.type import PriorityEnum
+from type.type import PriorityEnum
 import enum
 
 class JobCreate(BaseModel):
