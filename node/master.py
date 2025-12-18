@@ -24,18 +24,11 @@ class MasterNode:
             self.handle_registration, self.host, self.port
         )
 
-        try:
-            job_task = asyncio.create_task(self.dispatch_jobs())
-        except asyncio.CancelledError as e:
-            logger.info("Shutting down master due to cancellation/interruption")
-        finally:
-            logger.info("Shutting down master gracefully")
-            job_task.cancel()
-    
         async with server:
             await asyncio.gather(
                 server.serve_forever(),
-                self.dispatch_jobs()
+                self.dispatch_jobs(),
+                self.monitor_worker()
             )
 
 
@@ -60,6 +53,7 @@ class MasterNode:
                 self.workers[worker_id] = {
                     "host": worker_host,
                     "port": worker_port,
+                    "last_seen": asyncio.get_event_loop().time()
                 }
 
                 logger.info(f"Worker {worker_id} registered at {worker_host}:{worker_port}")
@@ -70,10 +64,41 @@ class MasterNode:
                     writer.close()
                     await writer.wait_closed()
                 # print(f"Available workers: {self.workers}")
+            
+            elif type == "heartbeat":
+                if worker_id in self.workers:
+                    self.workers[worker_id]["last_seen"] = asyncio.get_event_loop().time()
+                    writer.write(b"heartbeat: OK \n")
+                    print("updated last seen")
+                else:
+                    writer.write(b"Unkown worker\n")
+
+                await writer.drain()
+                writer.close()
+                await writer.wait_closed()
 
         except Exception as e:
             logger.error(f"Error registering the worker: {e}")
             return 
+        
+
+    async def monitor_worker(self):
+        """Monitor the heartbeat of workers and remove if dead/not responding"""
+        while True:
+            now = asyncio.get_event_loop().time()
+
+            for worker_id in list(self.workers.keys()):
+                if now - self.workers[worker_id]["last_seen"] > 10:
+                    logger.error(f"Worker {worker_id} TIMED OUT — removing the worker")
+
+                    del self.workers[worker_id]
+
+                    if worker_id in self.worker_order:
+                        self.worker_order.remove(worker_id)
+
+                    self.rr_index = 0
+                    
+            await asyncio.sleep(5)
 
 
     async def dispatch_jobs(self):
