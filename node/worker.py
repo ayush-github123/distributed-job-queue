@@ -29,11 +29,15 @@ class Worker:
 
         try:
             async with server:
-                await server.serve_forever()
+                await asyncio.gather(
+                    server.serve_forever(),
+                    self.send_heartbeat(3)
+                )
         except asyncio.CancelledError:
             logger.info(f"[{self.worker_id}] Server cancelled, shutting down")
         finally:
             logger.info(f"[{self.worker_id}] Worker stopped")
+
 
         
 
@@ -109,6 +113,38 @@ class Worker:
                 await writer.wait_closed()
             except Exception:
                 pass
+
+    
+    async def send_heartbeat(self, timeout: int=5):
+        """sends heartbeats to the master to validate its presence"""
+        while True:
+            try:
+                payload = {
+                    "type": "heartbeat",
+                    "id": self.worker_id
+                }
+
+                reader, writer = await asyncio.open_connection(self.master_host, self.master_port)
+                writer.write((json.dumps(payload) + "\n").encode())
+                await writer.drain()
+
+                try:
+                    resp = await asyncio.wait_for(reader.readline(), timeout=timeout)
+                    text = resp.decode().strip() if resp else ""
+                except asyncio.TimeoutError:
+                    text = ""
+
+                writer.close()
+                await writer.wait_closed()
+
+                if text:
+                    logger.info(f"[{self.worker_id}] Heartbeat ack: {text}")
+                else:
+                    logger.error("Heartbeat Response not recieved")
+            except Exception as e:
+                logger.info(f"Error sending heartbeat: {e}")
+
+            await asyncio.sleep(timeout)
 
 
 
