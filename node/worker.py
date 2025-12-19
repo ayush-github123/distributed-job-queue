@@ -39,6 +39,27 @@ class Worker:
             logger.info(f"[{self.worker_id}] Worker stopped")
 
 
+    async def send_message(self, payload, timeout: int = 3):
+        """send message to master"""
+        try:
+            reader, writer = await asyncio.open_connection(self.master_host, self.master_port)
+            writer.write((json.dumps(payload) + "\n").encode())
+            await writer.drain()
+
+            try:
+                resp = await asyncio.wait_for(reader.readline(), timeout=timeout)
+                text = resp.decode().strip() if resp else ""
+            except asyncio.TimeoutError:
+                text = ""
+
+            writer.close()
+            await writer.wait_closed()
+
+            return text
+        except Exception as e:
+            logger.error(f"Error sending message to master: {e}")
+            return None
+
         
 
 
@@ -100,7 +121,9 @@ class Worker:
             #process_job
             try:
                 process_jobs = ProcessJob(queue_manager=None)
-                await process_jobs.process_job(job)
+                result = await process_jobs.process_job(job)
+                if result:
+                    resp = await self.send_message(result)
             except Exception as e:
                 logger.error(f"[{self.worker_id}] Error processing job {job.get('id')}: {e}")
 
