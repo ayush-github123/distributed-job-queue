@@ -1,6 +1,9 @@
 import json
 import asyncio
 from utils.logging import get_logger
+from core.database import get_db
+from sqlalchemy import select, update
+from models.job import Job, JobStatus
 
 logger = get_logger(__name__, worker=False)
 
@@ -21,7 +24,7 @@ class MasterNode:
         logger.info(f"MasterNode running at {self.host}:{self.port}")
 
         server = await asyncio.start_server(
-            self.handle_registration, self.host, self.port
+            self.handle_worker, self.host, self.port
         )
 
         async with server:
@@ -32,55 +35,121 @@ class MasterNode:
             )
 
 
-    async def handle_registration(self, reader, writer):
+    async def handle_worker(self, reader, writer):
         try:
             data = await reader.readline()
             if not data:
                 return 
             
             info = json.loads(data.decode())
-            type = info.get("type")
-            worker_id = info["id"]
+            msg_type = info.get("type")
 
-            if type == "register":
-                worker_host = info["host"]
-                worker_port = info["port"]
-
-                if worker_id not in self.workers:
-                    logger.info(f"New worker -> {worker_id}")
-                    self.worker_order.append(worker_id)
-                
-                self.workers[worker_id] = {
-                    "host": worker_host,
-                    "port": worker_port,
-                    "last_seen": asyncio.get_event_loop().time()
-                }
-
-                logger.info(f"Worker {worker_id} registered at {worker_host}:{worker_port}")
+            if msg_type == "register":
                 try:
-                    writer.write(b"REGISTERED\n")
+                    worker_id = info["id"]
+                    worker_host = info["host"]
+                    worker_port = info["port"]
+
+                    if worker_id not in self.workers:
+                        logger.info(f"New worker -> {worker_id}")
+                        self.worker_order.append(worker_id)
+                    
+                    self.workers[worker_id] = {
+                        "host": worker_host,
+                        "port": worker_port,
+                        "last_seen": asyncio.get_event_loop().time()
+                    }
+
+                    logger.info(f"Worker {worker_id} registered at {worker_host}:{worker_port}")
+                    try:
+                        writer.write(b"REGISTERED\n")
+                        await writer.drain()
+                    finally:
+                        writer.close()
+                        await writer.wait_closed()
+                    # print(f"Available workers: {self.workers}")
+                except Exception as e:
+                    logger.error(f"Error registering the worker: {e}")
+            
+            elif msg_type == "heartbeat":
+                try:
+                    worker_id = info["id"]
+                    if worker_id in self.workers:
+                        self.workers[worker_id]["last_seen"] = asyncio.get_event_loop().time()
+                        writer.write(b"heartbeat: OK \n")
+                        # print("updated last seen")
+                    else:
+                        writer.write(b"Unkown worker\n")
+
                     await writer.drain()
-                finally:
                     writer.close()
                     await writer.wait_closed()
-                # print(f"Available workers: {self.workers}")
-            
-            elif type == "heartbeat":
-                if worker_id in self.workers:
-                    self.workers[worker_id]["last_seen"] = asyncio.get_event_loop().time()
-                    writer.write(b"heartbeat: OK \n")
-                    print("updated last seen")
-                else:
-                    writer.write(b"Unkown worker\n")
+                except Exception as e:
+                    logger.error(f"Error recieving heartbeat: {e}")
 
-                await writer.drain()
-                writer.close()
-                await writer.wait_closed()
+            elif msg_type == "result":
+                try:
+                    job_id = info["job_id"]                                                                         
+                    status = info["status"]
+
+                    if status == "success":
+                        await self.update_job_status(job_id, JobStatus.completed)
+                    elif status == "failed":
+                        await self.handle_retry(job_id)
+                        # await self.update_job_status(job_id, JobStatus.failed)
+                except Exception as e:
+                    logger.error(f"Error getting the result: {e}")
 
         except Exception as e:
-            logger.error(f"Error registering the worker: {e}")
+            logger.error(f"Error handling the worker: {e}")
             return 
         
+
+    async def handle_retry(self, job_id):           #TODO: Backoff retry logic
+        """Handle retry logic"""
+        try:
+            async for db in get_db():
+                result = await db.execute(
+                select(Job).where(Job.id == job_id)
+                )
+                job = result.scalar_one()
+
+                if job.retry_count < job.max_retries:
+                    # increment retry count
+                    await db.execute(
+                        update(Job)
+                        .where(Job.id == job_id)
+                        .values(
+                            status=JobStatus.pending,
+                            retry_count=job.retry_count + 1
+                        )
+                    )
+                    await db.commit()
+
+                    await self.queue_manager.enqueue({
+                        "id": job.id,
+                        "priority": job.priority.value,
+                        "command": job.command,
+                        "max_retries": job.max_retries,
+                        "status": JobStatus.pending.value,
+                    })
+                    # print(job.retry_count)
+                    logger.info(f"Retrying job {job_id} ({job.retry_count}/{job.max_retries})")
+
+                else:
+                    await db.execute(
+                        update(Job)
+                        .where(Job.id == job_id)
+                        .values(status=JobStatus.failed)
+                    )
+                    await db.commit()
+
+                    logger.error(f"Job {job_id} FAILED permanently")
+
+        except Exception as e:
+            logger.info(f"Error retrying the job: {e}")
+            
+
 
     async def monitor_worker(self):
         """Monitor the heartbeat of workers and remove if dead/not responding"""
@@ -131,10 +200,26 @@ class MasterNode:
             await self.send_job_to_worker(worker_id, job)
 
 
+    async def update_job_status(self, job_id, status: JobStatus):
+        try:
+            async for db in get_db():
+                await db.execute(
+                        update(Job)
+                        .where(Job.id == job_id)
+                        .values(
+                            status=status
+                        )
+                    )
+                await db.commit()
+                return
+        except Exception as e:
+            logger.error("Could not udpate job status")
+
 
     async def send_job_to_worker(self, worker_id, job):
         """send jobs to the workers"""
         try:
+            await self.update_job_status(job["id"], JobStatus.running)
             info = self.workers[worker_id]
             host = info["host"]
             port = info["port"]
