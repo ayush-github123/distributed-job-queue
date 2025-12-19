@@ -22,6 +22,7 @@ class Job(Base):
     id = Column(Integer, primary_key=True, nullable=False, index=True)
     command = Column(String, nullable=False)
     max_retries = Column(Integer, nullable=True, default=3)
+    retry_count = Column(Integer, nullable=True, default=0)
     result = Column(JSON, nullable=True)
     priority = Column(Enum(PriorityEnum), index=True, default=PriorityEnum.medium)
     status = Column(Enum(JobStatus), index=True, default=JobStatus.pending)
