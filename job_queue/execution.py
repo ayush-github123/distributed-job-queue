@@ -41,21 +41,25 @@ class ProcessJob:
             logger.info(f"Process exiting gracefully.")
 
 
+    #UPDATE: shifted all db related tasks to master
+    #only master should update/access the db to avoid race condition + to apply retry logic efficiently
+    #Worker should just execute tasks and not return the result
+
 
     async def process_job(self, job):
-        async for db in get_db():
+        # async for db in get_db():
             try:
                 logger.info("Job processing has been started")
 
-                await db.execute(
-                    update(Job)
-                    .where(Job.id == job["id"])
-                    .values(status=JobStatus.running)
-                )
-                await db.commit()
+                # await db.execute(
+                #     update(Job)
+                #     .where(Job.id == job["id"])
+                #     .values(status=JobStatus.running)
+                # )
+                # await db.commit()
 
-                process = await asyncio.subprocess.create_subprocess_shell( #didnt used _shell due to security reason as malicious command can be injected via string
-                    job["command"],                                         #but _exec cannot execute shell like -> echo "hello" >> hi.txt
+                process = await asyncio.subprocess.create_subprocess_shell(         #didnt used _shell due to security reason as malicious command can be injected via string
+                    job["command"],                                                 #but _exec cannot execute shell like -> echo "hello" >> hi.txt
                     stdin=asyncio.subprocess.PIPE,
                     stderr=asyncio.subprocess.PIPE
                 )
@@ -63,28 +67,41 @@ class ProcessJob:
                 stdout, stderr = await process.communicate()
 
                 if process.returncode == 0:
-                    await db.execute(
-                        update(Job)
-                        .where(Job.id == job["id"])
-                        .values(
-                            status=JobStatus.completed
-                        )
-                    )
+                    # await db.execute(
+                    #     update(Job)
+                    #     .where(Job.id == job["id"])
+                    #     .values(
+                    #         status=JobStatus.completed
+                    #     )
+                    # )
                     logger.info(f"Job {job["id"]} executed successfully")
+                    result = {
+                        "type": "result",
+                        "job_id": job["id"],
+                        "status": "success",
+                        "error": "None"
+                    }
                 else:
-                    await db.execute(
-                        update(Job)
-                        .where(Job.id == job["id"])
-                        .values(
-                            status=JobStatus.failed
-                        )
-                    )
+                    # await db.execute(
+                    #     update(Job)
+                    #     .where(Job.id == job["id"])
+                    #     .values(
+                    #         status=JobStatus.failed
+                    #     )
+                    # )
                     logger.info(f"FAILED to execute Job {job["id"]}")
-                await db.commit()
-
+                    result = {
+                        "type": "result",
+                        "job_id": job["id"],
+                        "status": "failed",
+                        "error": process.returncode
+                    }
+                # await db.commit()
+                return result
             except Exception as e:
                 logger.error(f"Process Execution failed: {e}")
-                await db.rollback()
+                # await db.rollback()
+                return None
 
     async def stop(self):
         self.running = False
