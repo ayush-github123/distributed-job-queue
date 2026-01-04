@@ -25,7 +25,7 @@ class QueueManager:
             logger.info(f"Enqueueing in QueueManager {id(self)} - job={job}")
             try:
                 await self.queue.put((priority, count,job))
-                logger.debug(f"enqueued job {job.get('id')} with priority={priority}")
+                logger.info(f"enqueued job {job.get('id')} with priority={priority}")
             except Exception as e:
                 logger.error(f"Error enqueuing the job {job.get("id")}")
             

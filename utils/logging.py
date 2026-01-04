@@ -57,7 +57,7 @@ def get_logger(name: str, *, worker: bool = False) -> logging.Logger:
         return logger
 
     # Console
-    logger.addHandler(_create_console_handler())
+    # logger.addHandler(_create_console_handler())
 
     # File
     if worker:

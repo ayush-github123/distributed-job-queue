@@ -3,9 +3,8 @@ venv
 .venv
 plan.md
 qa.md
-*.rest
 *.log
-*.txt
+hi.txt
 
 
 #picked from github
