@@ -1,0 +1,15 @@
+POST http://localhost:8000/jobs/
+Content-Type: application/json
+
+{
+    "command": "echo 'hello' >> hi.txt",
+    "priority": "medium",
+    "max_retries": 4,
+    "cancellable": true
+}
+
+### Get all jobs
+GET http://localhost:8000/jobs/
+
+### Get specific job
+GET http://localhost:8000/jobs/1
